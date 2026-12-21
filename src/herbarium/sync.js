@@ -1,6 +1,7 @@
 // One book across every device: Google sign-in + Firestore.
 //
-// Layout: users/{uid}/readings/{readingId} and users/{uid}/journal/{yyyy-mm-dd}.
+// Layout: users/{uid}/readings/{readingId}, users/{uid}/journal/{yyyy-mm-dd}
+// and users/{uid}/spreads/{spreadId}.
 // One document per reading/page keeps every write small and far from
 // Firestore's 1 MB document limit.
 //
@@ -93,7 +94,8 @@ export async function signOut() {
 const clean = (x) => JSON.parse(JSON.stringify(x));
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-function diffReadings(before, after) {
+// For lists of things with ids: readings and spreads
+function diffList(before, after) {
   const was = new Map(before.map(r => [r.id, r]));
   const now = new Map(after.map(r => [r.id, r]));
   const sets = after.filter(r => r?.id && !same(was.get(r.id), r)).map(r => [r.id, r]);
@@ -120,27 +122,31 @@ async function commit(uid, collection, { sets, dels }) {
   }
 }
 
-export const pushReadings = (uid, before, after) => commit(uid, "readings", diffReadings(before, after));
+export const pushReadings = (uid, before, after) => commit(uid, "readings", diffList(before, after));
+export const pushSpreads = (uid, before, after) => commit(uid, "spreads", diffList(before, after));
 export const pushJournal = (uid, before, after) => commit(uid, "journal", diffJournal(before, after));
 
 // Link this device's book to the account and stream the cloud book back.
-// getLocal() returns the current local { readings, journal }.
-// onRemote({ readings }) / onRemote({ journal }) fires on every cloud change.
+// getLocal() returns the current local { readings, journal, spreads }.
+// onRemote({ readings }), ({ journal }) or ({ spreads }) fires on every cloud change.
 export async function connectBook(uid, getLocal, onRemote) {
   const { db, F } = await load();
   const readingsCol = F.collection(db, "users", uid, "readings");
   const journalCol = F.collection(db, "users", uid, "journal");
+  const spreadsCol = F.collection(db, "users", uid, "spreads");
 
   let merged = null;
   if (read(LINKED) !== uid) {
-    const [rs, js] = await Promise.all([F.getDocsFromServer(readingsCol), F.getDocsFromServer(journalCol)]);
+    const [rs, js, ss] = await Promise.all([F.getDocsFromServer(readingsCol), F.getDocsFromServer(journalCol), F.getDocsFromServer(spreadsCol)]);
     const cloud = {
       readings: rs.docs.map(d => d.data()),
       journal: Object.fromEntries(js.docs.map(d => [d.id, d.data()])),
+      spreads: ss.docs.map(d => d.data()),
     };
     merged = mergeGrimoire(cloud, getLocal());
     await pushReadings(uid, cloud.readings, merged.readings);
     await pushJournal(uid, cloud.journal, merged.journal);
+    await pushSpreads(uid, cloud.spreads, merged.spreads);
     write(LINKED, uid);
   }
 
@@ -153,6 +159,10 @@ export async function connectBook(uid, getLocal, onRemote) {
     F.onSnapshot(journalCol, snap => {
       if (snap.empty && snap.metadata.fromCache) return;
       onRemote({ journal: Object.fromEntries(snap.docs.map(d => [d.id, d.data()])) });
+    }),
+    F.onSnapshot(spreadsCol, snap => {
+      if (snap.empty && snap.metadata.fromCache) return;
+      onRemote({ spreads: snap.docs.map(d => d.data()).sort((a, b) => (a.ts || 0) - (b.ts || 0)) });
     }),
   ];
   return { stop: () => stops.forEach(s => s()), merged };
