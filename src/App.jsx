@@ -7,8 +7,9 @@ import { cardNamed, cardSrc } from "./herbarium/deck.js";
 import { Fern, CardBack, Tally, Wheel, MoonBig, MoonGlyph } from "./herbarium/art.jsx";
 import { themeStyle, initialTheme } from "./herbarium/theme.js";
 import { MOODS, MoodStamp, stampTilt } from "./herbarium/stamps.jsx";
+import { SpreadCloth, SpreadMaker } from "./herbarium/Spreads.jsx";
 import { packGrimoire, unpackGrimoire, mergeGrimoire, sendGrimoire } from "./herbarium/carry.js";
-import { syncAvailable, preload, wasSignedIn, watchAccount, signIn, signOut, connectBook, pushReadings, pushJournal } from "./herbarium/sync.js";
+import { syncAvailable, preload, wasSignedIn, watchAccount, signIn, signOut, connectBook, pushReadings, pushJournal, pushSpreads } from "./herbarium/sync.js";
 const CardLibrary = lazy(() => import("./herbarium/Library.jsx"));
 
 // ══════════════════════════════════════════════════════════════
@@ -238,6 +239,9 @@ const SPREADS = {
     positions: ["Present","Challenge","Foundation","Past","Crown","Future","Self","Environment","Hopes & Fears","Outcome"],
   },
 };
+
+// Readings in a spread of one's own carry its name, so they outlive it
+const spreadLabel = r => r.spreadLabel || SPREADS[r.spread]?.label || "A lost spread";
 
 // ── Utility ──────────────────────────────────────────────────
 function makeId() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 5); }
@@ -755,7 +759,7 @@ function HerbariumHome({ theme, readings, journal, cardPairs, onLog, onUpdateNot
             return (
               <button key={r.id} className="h-register-row" onClick={() => onOpenReading(r)}>
                 <span className="h-reg-date">{dotDate(d)}</span>
-                <span className="h-reg-spread">{r.isCardOfDay ? "Card of the day" : REGISTER_SPREADS[r.spread] || SPREADS[r.spread]?.label}</span>
+                <span className="h-reg-spread">{r.isCardOfDay ? "Card of the day" : REGISTER_SPREADS[r.spread] || spreadLabel(r)}</span>
                 <span className="h-reg-cards">{names.slice(0, 3).join(" · ")}{names.length > 3 ? `, and ${numberWords(names.length - 3)} more` : ""}</span>
                 <span className="h-reg-moon"><MoonGlyph angle={moonAngle(d)} title={phase} style={{ transform: "translateY(2px)" }} />{phase.toLowerCase()}</span>
                 <span className="h-reg-theme">{theme}</span>
@@ -902,7 +906,7 @@ function DailyLeaf({ theme, dateKey, journal, readings, onWrite, onMood, onGoDat
                   const names = r.cards.filter(c => c.card).map(c => c.card);
                   return (
                     <button key={r.id} className="h-register-row" onClick={() => onOpenReading(r)}>
-                      <span className="h-reg-spread">{r.isCardOfDay ? "Card of the day" : REGISTER_SPREADS[r.spread] || SPREADS[r.spread]?.label}</span>
+                      <span className="h-reg-spread">{r.isCardOfDay ? "Card of the day" : REGISTER_SPREADS[r.spread] || spreadLabel(r)}</span>
                       <span className="h-reg-cards">{names.slice(0, 3).join(" · ")}{names.length > 3 ? `, and ${numberWords(names.length - 3)} more` : ""}</span>
                       {r.question && !r.isCardOfDay && <span className="h-reg-q">“{r.question}”</span>}
                     </button>
@@ -1217,7 +1221,7 @@ function GrimoireCalendar({ journal, readings, onSelectDate, onSelectReading }) 
                   onClick={() => onSelectReading(r)}
                 >
                   <span className="reading-spread-badge" style={{ marginBottom: "0.2rem", display: "inline-block" }}>
-                    {SPREADS[r.spread]?.label}
+                    {spreadLabel(r)}
                   </span>
                   {r.question && (
                     <p className="cal-detail-preview" style={{ fontStyle: "italic" }}>“{r.question}”</p>
@@ -1251,12 +1255,20 @@ function GrimoireCalendar({ journal, readings, onSelectDate, onSelectReading }) 
   );
 }
 
+// The parts of the book: where each is kept on this device, and how it is sent to the cloud
+const BOOK = {
+  readings: { key: "grimoire-readings-v2", push: pushReadings },
+  journal: { key: "grimoire-journal-v1", push: pushJournal },
+  spreads: { key: "grimoire-spreads-v1", push: pushSpreads },
+};
+
 // ══════════════════════════════════════════════════════════════
 //  MAIN COMPONENT
 // ══════════════════════════════════════════════════════════════
 export default function TarotJournal() {
   const [readings, setReadings] = useState([]);
   const [journal, setJournal] = useState({});
+  const [ownSpreads, setOwnSpreads] = useState([]);
   const [loaded, setLoaded] = useState(false);
   const [view, setView] = useState("home");
   const [selectedReading, setSelectedReading] = useState(null);
@@ -1268,6 +1280,7 @@ export default function TarotJournal() {
 
   // New reading form state
   const [spread, setSpread] = useState("single");
+  const [making, setMaking] = useState(null); // the spread being edited, or null for a new one
   const [question, setQuestion] = useState("");
   const [cards, setCards] = useState({});
   const [reversals, setReversals] = useState({});
@@ -1291,28 +1304,31 @@ export default function TarotJournal() {
       const storedJ = localStorage.getItem("grimoire-journal-v1");
       if (storedJ) setJournal(JSON.parse(storedJ));
     } catch {}
+    try {
+      const storedS = localStorage.getItem(BOOK.spreads.key);
+      if (storedS) setOwnSpreads(JSON.parse(storedS));
+    } catch {}
     setLoaded(true);
   }, []);
 
   // ── Cloud sync ─────────────────────────────────────────────
   // book: what this device holds right now. cloud: what was last sent to (or
   // heard from) the cloud. pending: debounce timers, so typing doesn't write
-  // per keystroke; while one is pending, incoming snapshots for that half of
+  // per keystroke; while one is pending, incoming snapshots for that part of
   // the book are ignored (the write that follows brings a fresh one).
-  const book = useRef({ readings: [], journal: {} });
-  const cloud = useRef({ readings: [], journal: {} });
-  const pending = useRef({ readings: null, journal: null });
+  const book = useRef({ readings: [], journal: {}, spreads: [] });
+  const cloud = useRef({ readings: [], journal: {}, spreads: [] });
+  const pending = useRef({ readings: null, journal: null, spreads: null });
   const [account, setAccount] = useState(null);
   const [syncBusy, setSyncBusy] = useState(false);
   const [syncNote, setSyncNote] = useState("");
   const accountRef = useRef(null);
   const watching = useRef(null);
-  useEffect(() => { book.current = { readings, journal }; }, [readings, journal]);
+  useEffect(() => { book.current = { readings, journal, spreads: ownSpreads }; }, [readings, journal, ownSpreads]);
 
   const keepLocal = (kind, value) => {
     book.current = { ...book.current, [kind]: value };
-    const key = kind === "readings" ? "grimoire-readings-v2" : "grimoire-journal-v1";
-    try { localStorage.setItem(key, JSON.stringify(value)); } catch {}
+    try { localStorage.setItem(BOOK[kind].key, JSON.stringify(value)); } catch {}
   };
 
   const schedulePush = (kind) => {
@@ -1323,7 +1339,7 @@ export default function TarotJournal() {
       pending.current[kind] = null;
       const before = cloud.current[kind], after = book.current[kind];
       cloud.current = { ...cloud.current, [kind]: after };
-      try { await (kind === "readings" ? pushReadings : pushJournal)(who.uid, before, after); }
+      try { await BOOK[kind].push(who.uid, before, after); }
       catch { setSyncNote("Couldn't reach the cloud just now. Your writing is safe on this device and will sync when it can."); }
     }, 700);
   };
@@ -1333,7 +1349,7 @@ export default function TarotJournal() {
       if (pending.current[kind]) continue;
       cloud.current = { ...cloud.current, [kind]: part[kind] };
       keepLocal(kind, part[kind]);
-      (kind === "readings" ? setReadings : setJournal)(part[kind]);
+      ({ readings: setReadings, journal: setJournal, spreads: setOwnSpreads })[kind](part[kind]);
     }
   };
 
@@ -1375,7 +1391,7 @@ export default function TarotJournal() {
     finally { setSyncBusy(false); }
   };
   const leave = async () => {
-    for (const kind of ["readings", "journal"]) clearTimeout(pending.current[kind]);
+    for (const kind of Object.keys(BOOK)) clearTimeout(pending.current[kind]);
     await signOut();
     setSyncNote("Signed out. Your book stays on this device.");
   };
@@ -1389,6 +1405,12 @@ export default function TarotJournal() {
     setJournal(updated);
     keepLocal("journal", updated);
     schedulePush("journal");
+  };
+
+  const saveSpreads = (updated) => {
+    setOwnSpreads(updated);
+    keepLocal("spreads", updated);
+    schedulePush("spreads");
   };
 
   // ── Paper & navigation ─────────────────────────────────────
@@ -1424,22 +1446,24 @@ export default function TarotJournal() {
   // ── Carrying the grimoire between devices ──────────────────
   const [carryNote, setCarryNote] = useState("");
   const saveCopy = async () => {
-    const how = await sendGrimoire(packGrimoire(readings, journal));
+    const how = await sendGrimoire(packGrimoire(readings, journal, ownSpreads));
     if (how === "cancelled") return;
-    const n = readings.length, d = Object.keys(journal).length;
-    setCarryNote(`${how === "shared" ? "Sent" : "Saved"} a copy with ${n} reading${n === 1 ? "" : "s"} and ${d} journal page${d === 1 ? "" : "s"}. Open it on your other device with "Bring a copy in".`);
+    const n = readings.length, d = Object.keys(journal).length, s = ownSpreads.length;
+    setCarryNote(`${how === "shared" ? "Sent" : "Saved"} a copy with ${n} reading${n === 1 ? "" : "s"}${s ? `, ${s} spread${s === 1 ? "" : "s"} of your own` : ""} and ${d} journal page${d === 1 ? "" : "s"}. Open it on your other device with "Bring a copy in".`);
   };
   const bringCopy = async (e) => {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
     try {
-      const m = mergeGrimoire({ readings, journal }, unpackGrimoire(await file.text()));
+      const m = mergeGrimoire({ readings, journal, spreads: ownSpreads }, unpackGrimoire(await file.text()));
       saveReadings(m.readings);
       saveJournal(m.journal);
+      saveSpreads(m.spreads);
       const bits = [];
       if (m.addedReadings) bits.push(`${m.addedReadings} reading${m.addedReadings === 1 ? "" : "s"}`);
       if (m.addedDays) bits.push(`${m.addedDays} journal page${m.addedDays === 1 ? "" : "s"}`);
+      if (m.addedSpreads) bits.push(`${m.addedSpreads} spread${m.addedSpreads === 1 ? "" : "s"}`);
       if (m.wovenDays) bits.push(`${m.wovenDays} page${m.wovenDays === 1 ? "" : "s"} woven together`);
       setCarryNote(bits.length ? `Brought in ${bits.join(", ")}. Nothing here was overwritten.` : "Everything in that copy was already here.");
     } catch (err) {
@@ -1451,6 +1475,34 @@ export default function TarotJournal() {
     saveReadings(readings.map(r => r.id === id ? { ...r, notes } : r));
   };
 
+  // ── Spreads of one's own ───────────────────────────────────
+  const activeSpread = SPREADS[spread] || ownSpreads.find(s => s.id === spread) || SPREADS.single;
+  const isOwn = !SPREADS[activeSpread.id];
+  const places = activeSpread.positions.map(p => typeof p === "string" ? { name: p } : p);
+
+  const pickSpread = (id) => { setSpread(id); setCards({}); setReversals({}); };
+  const makeSpread = (s) => { setMaking(s); setView("spread"); window.scrollTo({ top: 0 }); };
+  const keepSpread = (s, order) => {
+    if (s.id) {
+      saveSpreads(ownSpreads.some(x => x.id === s.id) ? ownSpreads.map(x => x.id === s.id ? s : x) : [...ownSpreads, s]);
+      // Cards already entered follow their places
+      const follow = was => Object.fromEntries(order.flatMap((from, to) => from in was ? [[to, was[from]]] : []));
+      setCards(follow); setReversals(follow);
+    } else {
+      const id = makeId();
+      saveSpreads([...ownSpreads, { ...s, id }]);
+      pickSpread(id);
+    }
+    setView("new");
+    window.scrollTo({ top: 0 });
+  };
+  const removeSpread = () => {
+    if (!window.confirm(`Remove "${making.label}"? Readings you made with it will stay.`)) return;
+    saveSpreads(ownSpreads.filter(s => s.id !== making.id));
+    pickSpread("single");
+    setView("new");
+  };
+
   // ── New reading ────────────────────────────────────────────
   const startNew = () => {
     setSpread("single"); setQuestion(""); setCards({}); setReversals({}); setNotes(""); setTags([]);
@@ -1459,12 +1511,12 @@ export default function TarotJournal() {
   };
 
   const saveReading = () => {
-    const positions = SPREADS[spread].positions;
-    const cardList = positions.map((pos, i) => ({
-      position: pos, card: cards[i] || "", reversed: reversals[i] || false,
+    const cardList = places.map(({ name, ...where }, i) => ({
+      position: name, card: cards[i] || "", reversed: reversals[i] || false, ...where,
     }));
     const reading = {
-      id: makeId(), spread, question: question.trim(), cards: cardList,
+      id: makeId(), spread: activeSpread.id, ...(isOwn && { spreadLabel: activeSpread.label }),
+      question: question.trim(), cards: cardList,
       notes: notes.trim(), tags, ts: Date.now(),
       moonPhase: getMoonPhase(new Date()).name,
     };
@@ -1550,7 +1602,7 @@ export default function TarotJournal() {
     return found ? formatDateShort(found.ts) : null;
   }, [readings]);
 
-  const canSave = SPREADS[spread].positions.every((_, i) => cards[i]?.trim());
+  const canSave = places.every((_, i) => cards[i]?.trim());
 
   const moodDistribution = useMemo(() => {
     const dist = {};
@@ -1598,7 +1650,7 @@ export default function TarotJournal() {
       )}
 
       {view !== "home" && view !== "detail" && view !== "library" && view !== "daily" && (
-        <h2 className="page-heading">{{ journal: "Register of readings", new: "Of a new reading", daily: "The Daily Page", calendar: "Calendar of days", stats: "Patterns" }[view]}</h2>
+        <h2 className="page-heading">{{ journal: "Register of readings", new: "Of a new reading", spread: making ? "Of a spread, amended" : "Of a spread of your own", daily: "The Daily Page", calendar: "Calendar of days", stats: "Patterns" }[view]}</h2>
       )}
 
       {/* ════ Journal / Card Readings List ════ */}
@@ -1631,7 +1683,7 @@ export default function TarotJournal() {
                     <div style={{ flex: 1 }}>
                       <p className="reading-date">
                         <MoonBadge timestamp={r.ts} />
-                        {formatDate(r.ts)} · <span className="reading-spread-badge">{SPREADS[r.spread]?.label}</span>
+                        {formatDate(r.ts)} · <span className="reading-spread-badge">{spreadLabel(r)}</span>
                       </p>
                       {r.question ? <p className="reading-question">“{r.question}”</p> : <p className="reading-question-empty">no question asked</p>}
                       <div className="card-preview">
@@ -1664,7 +1716,7 @@ export default function TarotJournal() {
           <div className="detail-meta">
             <MoonBadge timestamp={selectedReading.ts} size="lg" />
             <span>{formatDate(selectedReading.ts)}</span>
-            <span>{SPREADS[selectedReading.spread]?.label}</span>
+            <span>{spreadLabel(selectedReading)}</span>
           </div>
           {selectedReading.question
             ? <p className="detail-question">“{selectedReading.question}”</p>
@@ -1681,6 +1733,9 @@ export default function TarotJournal() {
             <CelticCrossLayout cards={selectedReading.cards} getCardHistory={getCardHistory} />
           ) : (
             <div className="cards-layout">
+              {selectedReading.spreadLabel && (
+                <SpreadCloth theme={theme} places={selectedReading.cards.map(c => ({ ...c, name: c.position }))} />
+              )}
               {selectedReading.cards.filter(c => c.card).map((c, i) => {
                 const count = getCardHistory(c.card);
                 const meaning = getCardMeaning(c.card, c.reversed);
@@ -1695,6 +1750,7 @@ export default function TarotJournal() {
                       </span>
                       {count > 1 && <span className="card-whisper-inline">({count}×)</span>}
                     </div>
+                    {c.ask && <div className="card-meaning-row asks">{c.ask}</div>}
                     {meaning && <div className="card-meaning-row">{meaning}</div>}
                   </div>
                 );
@@ -1717,12 +1773,22 @@ export default function TarotJournal() {
           <div className="form-section">
             <span className="form-label">Spread</span>
             <div className="spread-tabs">
-              {Object.values(SPREADS).map(s => (
-                <div key={s.id} className={`spread-tab ${spread === s.id ? "active" : ""}`} onClick={() => { setSpread(s.id); setCards({}); setReversals({}); }}>
+              {[...Object.values(SPREADS), ...ownSpreads].map(s => (
+                <div key={s.id} className={`spread-tab ${activeSpread.id === s.id ? "active" : ""}`} onClick={() => pickSpread(s.id)}>
                   {s.label}
                 </div>
               ))}
+              <button type="button" className="spread-tab own" onClick={() => makeSpread(null)}>✦ Make your own</button>
             </div>
+            {isOwn && (
+              <>
+                <div className="spread-about">
+                  {activeSpread.note && <p className="h-note">{activeSpread.note}</p>}
+                  <button type="button" className="h-link" onClick={() => makeSpread(activeSpread)}>amend this spread</button>
+                </div>
+                <SpreadCloth theme={theme} places={places.map((p, i) => ({ ...p, card: cards[i], reversed: reversals[i] }))} />
+              </>
+            )}
           </div>
           <div className="form-section">
             <label className="form-label">Question or Intention</label>
@@ -1731,7 +1797,7 @@ export default function TarotJournal() {
           <div className="form-section">
             <span className="form-label">Cards</span>
             <div className="positions-list">
-              {SPREADS[spread].positions.map((pos, i) => {
+              {places.map(({ name: pos, ask }, i) => {
                 const cardVal = cards[i] || "";
                 const isValid = cardVal && ALL_CARDS.includes(cardVal);
                 const count = isValid ? getCardHistory(cardVal) : 0;
@@ -1747,6 +1813,7 @@ export default function TarotJournal() {
                         </span>
                       )}
                     </div>
+                    {ask && <span className="position-ask">{ask}</span>}
                     <CardInput
                       value={cards[i] || ""} reversed={reversals[i] || false}
                       onChange={val => setCards(c => ({ ...c, [i]: val }))}
@@ -1777,6 +1844,11 @@ export default function TarotJournal() {
             <button className="cancel-btn" onClick={() => setView("journal")}>Cancel</button>
           </div>
         </div>
+      )}
+
+      {/* ════ Making a spread ════ */}
+      {view === "spread" && (
+        <SpreadMaker key={making?.id || "new"} spread={making} onSave={keepSpread} onDelete={removeSpread} onCancel={() => setView("new")} />
       )}
 
       {/* ════ Daily Page ════ */}

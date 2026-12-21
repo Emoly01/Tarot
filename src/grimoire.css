@@ -578,3 +578,39 @@ textarea::placeholder, input::placeholder { color: currentColor; opacity: .45; }
 .carry-sync b { font-weight: 400; color: var(--ink); font-style: normal; }
 .carry-signin { color: var(--ox); border-color: var(--ox); }
 .cancel-btn:disabled { opacity: .5; cursor: default; }
+
+/* ── Spreads of one's own ────────────────────────────────────── */
+.cloth { display: grid; width: 100%; }
+.cloth.laid { margin: 0 auto 1.8rem; }
+.cloth.making { border: 1px solid var(--gilt); background-color: color-mix(in srgb, var(--mount) 55%, transparent); padding: 0; user-select: none; -webkit-user-select: none; }
+.cloth-hint { margin-bottom: .7rem; }
+.cloth-card {
+  position: relative; margin: 5%; padding: 2px; min-width: 0; min-height: 0; overflow: hidden;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  background-color: var(--card); background-image: var(--grain); border: 1px solid var(--gilt); border-radius: 3px;
+  box-shadow: 0 1px 2px rgba(51,37,26,.2); color: var(--ink);
+}
+.cloth-card.faced { justify-content: flex-start; }
+.cloth-card img { flex: 1; min-height: 0; width: 100%; object-fit: contain; }
+.cloth-card img.reversed { transform: rotate(180deg); }
+.cloth-num { font-family: 'IM Fell English', serif; font-size: 17px; line-height: 1.2; color: var(--ox); }
+.cloth-name { max-width: 100%; font-family: 'IM Fell English', serif; font-size: 13px; line-height: 1.1; text-align: center; overflow: hidden; overflow-wrap: break-word; hyphens: auto; }
+.making .cloth-card { cursor: grab; touch-action: none; }
+.making .cloth-card.held { cursor: grabbing; z-index: 3; box-shadow: var(--lift); }
+.cloth-gap { margin: 5%; min-width: 0; padding: 0; background: none; border: 1px dashed var(--rule); border-radius: 3px; cursor: pointer; opacity: .6; }
+.cloth-gap:hover { border-color: var(--ox); opacity: 1; }
+
+.place-list { list-style: none; margin-bottom: .9rem; }
+.place-row { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; align-items: baseline; gap: 0 .8rem; padding: 10px 0; border-bottom: 1px solid var(--rule); }
+.place-num { font-family: 'IM Fell English', serif; font-size: 20px; color: var(--ox); }
+.place-row .card-input { border-bottom-color: transparent; }
+.place-row .card-input:focus { border-bottom-color: var(--ox); }
+.place-ask.card-input { grid-column: 2 / -1; font-style: italic; font-size: 17px; color: var(--soft); }
+.place-tools { display: flex; }
+.place-tools .delete-btn { min-width: 32px; min-height: 32px; }
+.place-tools .delete-btn:disabled { opacity: .25; cursor: default; }
+.spread-tab.own { background: none; border-width: 0 0 1px; padding: 0; color: var(--verd); }
+.spread-about { display: flex; flex-wrap: wrap; gap: 4px 18px; align-items: baseline; margin-bottom: 1.2rem; }
+.card-meaning-row.asks { font-style: normal; color: var(--verd); }
+.position-ask { font-style: italic; color: var(--soft); font-size: 16px; line-height: 1.4; }
+@media (max-width: 600px) { .making .cloth-name { font-size: 9.5px; } }

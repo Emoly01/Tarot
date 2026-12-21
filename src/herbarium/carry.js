@@ -1,13 +1,13 @@
 // Carrying the grimoire between devices.
-// Readings and journal pages live in each browser's own localStorage, so a
+// Readings, journal pages and spreads live in each browser's own localStorage, so a
 // phone and a desktop each keep a separate book. These helpers pack one book
 // into a file and fold it into another without losing a word on either side.
 
 const KIND = "tarot-grimoire";
 const SEAM = "\n\n· · ·\n\n";
 
-export function packGrimoire(readings, journal) {
-  return JSON.stringify({ kind: KIND, version: 1, exportedAt: Date.now(), readings, journal }, null, 2);
+export function packGrimoire(readings, journal, spreads) {
+  return JSON.stringify({ kind: KIND, version: 1, exportedAt: Date.now(), readings, journal, spreads }, null, 2);
 }
 
 export function unpackGrimoire(text) {
@@ -15,7 +15,10 @@ export function unpackGrimoire(text) {
   if (!data || data.kind !== KIND || !Array.isArray(data.readings) || typeof data.journal !== "object" || !data.journal) {
     throw new Error("That file isn't a grimoire copy.");
   }
-  return { readings: data.readings, journal: data.journal };
+  // Copies made before spreads could be drawn up have none
+  const spreads = (Array.isArray(data.spreads) ? data.spreads : [])
+    .filter(s => s?.id && s.label && Array.isArray(s.positions) && s.positions.length);
+  return { readings: data.readings, journal: data.journal, spreads };
 }
 
 // Keep both texts unless one already holds the other, so importing the same
@@ -28,7 +31,7 @@ function weave(a = "", b = "") {
 }
 
 export function mergeGrimoire(local, incoming) {
-  let addedReadings = 0, addedDays = 0, wovenDays = 0;
+  let addedReadings = 0, addedDays = 0, wovenDays = 0, addedSpreads = 0;
 
   const byId = new Map(local.readings.map(r => [r.id, r]));
   for (const r of incoming.readings) {
@@ -54,7 +57,16 @@ export function mergeGrimoire(local, incoming) {
     }
   }
 
-  return { readings, journal, addedReadings, addedDays, wovenDays };
+  // The same spread on both sides: the one amended last is kept
+  const spreadsById = new Map(local.spreads.map(s => [s.id, s]));
+  for (const s of incoming.spreads) {
+    const mine = spreadsById.get(s.id);
+    if (!mine) addedSpreads++;
+    if (!mine || (s.updatedAt || 0) > (mine.updatedAt || 0)) spreadsById.set(s.id, s);
+  }
+  const spreads = [...spreadsById.values()].sort((a, b) => (a.ts || 0) - (b.ts || 0));
+
+  return { readings, journal, spreads, addedReadings, addedDays, addedSpreads, wovenDays };
 }
 
 // On phones, hand the file to the share sheet (AirDrop, Mail, Drive…);
